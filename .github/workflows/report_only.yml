@@ -1,0 +1,47 @@
+name: Build Report From Saved Chunks
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+
+jobs:
+  build-report:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -q aiohttp pandas numpy tzdata
+
+      - name: Download 6 saved chunks from previous run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN_ID=$(gh run list --limit 10 --json databaseId,name --jq '[.[] | select(.name | contains("Polymarket"))][0].databaseId')
+          echo "Using Run ID: $RUN_ID"
+          mkdir -p chunks
+          gh run download "$RUN_ID" -p "poly-chunk-*" -D chunks
+          find chunks -mindepth 2 -name "chunk_*.csv" -exec mv {} chunks/ \;
+          ls -lh chunks/
+
+      - name: Generate 6-month report
+        run: python3 -u poly_6m_raw.py --mode report --chunks-dir chunks
+
+      - name: Upload Final CSV and Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: polymarket-6m-final-report
+          path: |
+            poly_6m_full_raw.csv
+            report_6m.txt
+          if-no-files-found: warn
+          retention-days: 14
