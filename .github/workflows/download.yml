@@ -1,0 +1,99 @@
+name: Polymarket 6M Parallel (6x Fast)
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 'تعداد روز گذشته برای دانلود (180 = 6 ماه کامل)'
+        required: true
+        default: '180'
+        type: string
+
+jobs:
+  prep:
+    runs-on: ubuntu-latest
+    outputs:
+      end_ts: ${{ steps.calc.outputs.end_ts }}
+    steps:
+      - name: Calculate aligned end timestamp
+        id: calc
+        run: |
+          END_TS=$(python3 -c "import time; print((int(time.time()) // 300) * 300 - 600)")
+          echo "end_ts=$END_TS" >> "$GITHUB_OUTPUT"
+
+  fetch-chunks:
+    needs: prep
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3, 4, 5]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -q aiohttp pandas numpy tzdata
+
+      - name: Download chunk ${{ matrix.chunk }}
+        run: |
+          timeout -s INT --kill-after=30s 105m \
+          python3 -u poly_6m_raw.py \
+            --mode fetch \
+            --chunk ${{ matrix.chunk }} \
+            --total-chunks 6 \
+            --days ${{ inputs.days || '180' }} \
+            --end-ts ${{ needs.prep.outputs.end_ts }} || true
+
+      - name: Upload chunk artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: poly-chunk-${{ matrix.chunk }}
+          path: chunk_${{ matrix.chunk }}.csv
+          retention-days: 3
+
+  merge-and-report:
+    needs: [prep, fetch-chunks]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -q pandas numpy tzdata
+
+      - name: Download all 6 chunks
+        uses: actions/download-artifact@v4
+        with:
+          pattern: poly-chunk-*
+          path: chunks
+          merge-multiple: true
+
+      - name: Merge CSVs and generate 6-month report
+        run: python3 -u poly_6m_raw.py --mode report --chunks-dir chunks
+
+      - name: Upload Final CSV and Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: polymarket-6m-final-report
+          path: |
+            poly_6m_full_raw.csv
+            report_6m.txt
+          retention-days: 14
