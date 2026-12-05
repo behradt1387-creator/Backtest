@@ -1,0 +1,46 @@
+name: Candle Clustering & Concentration Report
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+
+jobs:
+  cluster-report:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -q pandas numpy
+
+      - name: Download saved 6-month CSV artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p data
+          for rid in $(gh run list --limit 30 --json databaseId --jq '.[].databaseId'); do
+            if gh run download "$rid" -n "polymarket-6m-final-report" -D data 2>/dev/null; then
+              echo "Downloaded CSV from Run ID: $rid"
+              break
+            fi
+          done
+          ls -lh data/
+
+      - name: Run candle clustering analysis
+        run: python3 -u candle_cluster_report.py data/poly_6m_full_raw.csv
+
+      - name: Upload cluster report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: polymarket-candle-cluster-report
+          path: candle_cluster_report.txt
+          retention-days: 14
