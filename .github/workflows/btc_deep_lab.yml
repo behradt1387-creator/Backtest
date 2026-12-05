@@ -1,0 +1,142 @@
+name: BTC Deep Lab (Events + Binance Filters + 15m & 1h)
+
+on:
+  workflow_dispatch:
+    inputs:
+      days_tf:
+        description: 'تعداد روز برای اسکن BTC 15m و 1h (پیشنهاد: 60 روز ≈ 3 دقیقه)'
+        required: true
+        default: '60'
+        type: string
+
+permissions:
+  actions: read
+
+jobs:
+  prep:
+    runs-on: ubuntu-latest
+    outputs:
+      end_ts: ${{ steps.calc.outputs.end_ts }}
+    steps:
+      - name: Calculate end timestamp
+        id: calc
+        run: |
+          END_TS=$(python3 -c "import time; print((int(time.time()) // 300) * 300 - 600)")
+          echo "end_ts=$END_TS" >> "$GITHUB_OUTPUT"
+
+  lab-5m:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q aiohttp pandas numpy tzdata
+
+      - name: Download saved 6-month BTC 5m CSV
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p data
+          for rid in $(gh run list --limit 50 --json databaseId --jq '.[].databaseId'); do
+            if gh run download "$rid" -n "polymarket-6m-final-report" -D data 2>/dev/null; then
+              echo "Downloaded 6m CSV from Run ID: $rid"
+              break
+            fi
+          done
+          ls -lh data/
+
+      - name: Run 6-Month Events + Binance + Orderbook Lab
+        run: python3 -u btc_deep_lab.py --mode lab5m --csv data/poly_6m_full_raw.csv --out part_5m_lab.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lab-part-5m
+          path: part_5m_lab.txt
+          retention-days: 3
+
+  fetch-15m:
+    needs: prep
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q aiohttp pandas numpy tzdata
+      - name: Fetch BTC 15m chunk ${{ matrix.chunk }}
+        run: |
+          python3 -u btc_deep_lab.py \
+            --mode fetch_tf --tf 15m \
+            --chunk ${{ matrix.chunk }} --total-chunks 4 \
+            --days ${{ inputs.days_tf || '60' }} \
+            --end-ts ${{ needs.prep.outputs.end_ts }} || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lab-tf-15m-${{ matrix.chunk }}
+          path: tf_15m_${{ matrix.chunk }}.csv
+          retention-days: 3
+
+  fetch-1h:
+    needs: prep
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q aiohttp pandas numpy tzdata
+      - name: Fetch BTC 1h
+        run: |
+          python3 -u btc_deep_lab.py \
+            --mode fetch_tf --tf 1h \
+            --chunk 0 --total-chunks 1 \
+            --days ${{ inputs.days_tf || '60' }} \
+            --end-ts ${{ needs.prep.outputs.end_ts }} || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lab-tf-1h-0
+          path: tf_1h_0.csv
+          retention-days: 3
+
+  final-report:
+    needs: [lab-5m, fetch-15m, fetch-1h]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q aiohttp pandas numpy tzdata
+
+      - name: Download all lab results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: lab-*
+          path: chunks
+          merge-multiple: true
+
+      - name: Print Unified Master Report
+        run: python3 -u btc_deep_lab.py --mode merge --chunks-dir chunks --part5m chunks/part_5m_lab.txt --out btc_master_lab_report.txt
+
+      - name: Upload Master Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: btc-master-lab-report
+          path: |
+            btc_master_lab_report.txt
+            poly_btc_15m_1h_raw.csv
+          retention-days: 14
