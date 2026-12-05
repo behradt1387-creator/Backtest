@@ -390,7 +390,7 @@ async def run_5m_deep_lab(csv_path: str, out_txt: str):
             ("ترکیب C: نوسان بالا + شوک کندل قبلی", (df["ma12_rng_pct"] >= q80_rng) | (df["rng_ratio_1h"] >= 1.8)),
         ])
 
-    flt_rows = [r for name, m in flt_defs if (r := eval_filter_row(name, df[m.fillna(False)], split_ts, total_days))]
+    flt_rows = [r for name, m in flt_defs if (r := eval_filter_row(name, df[pd.Series(m, index=df.index).fillna(False)], split_ts, total_days))]
     df_flt = pd.DataFrame(flt_rows).sort_values(by="WR%", ascending=False)
     lines.append("\n=== ۲. آزمون فیلترهای دمای بازار (بایننس) و تب اردربوک (پلی‌مارکت) — مرتب بر اساس وین‌ریت ===")
     lines.append(df_flt.to_string(index=False))
