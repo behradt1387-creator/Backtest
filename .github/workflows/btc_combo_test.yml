@@ -1,0 +1,44 @@
+name: BTC Golden Combo & Dynamic Sizing Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+
+jobs:
+  combo-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - run: pip install -q aiohttp pandas numpy
+
+      - name: Download saved 6-month BTC 5m CSV
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p data
+          for rid in $(gh run list --limit 50 --json databaseId --jq '.[].databaseId'); do
+            if gh run download "$rid" -n "polymarket-6m-final-report" -D data 2>/dev/null; then
+              echo "Downloaded 6m CSV from Run ID: $rid"
+              break
+            fi
+          done
+          ls -lh data/
+
+      - name: Run Golden Combo & Dynamic Sizing Lab
+        run: python3 -u btc_combo_test.py data/poly_6m_full_raw.csv
+
+      - name: Upload Combo Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: btc-golden-combo-report
+          path: btc_combo_lab_report.txt
+          retention-days: 14
