@@ -1,0 +1,79 @@
+name: Polymarket 3-Phase TWAP Quant Backtest (Since Aug 14, 2026)
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: 'تاریخ شروع فرمول جدید 60s TWAP (پیشنهاد: 2026-08-14)'
+        required: true
+        default: '2026-08-14'
+        type: string
+      stride:
+        description: 'گام نمونه‌برداری (1 = صددرصد کل کندل‌ها | 2 = یک‌درمیان برای تست سریع‌تر)'
+        required: true
+        default: '1'
+        type: string
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        asset: [btc, eth, sol, xrp]
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q aiohttp pandas numpy scipy
+
+      - name: Fetch ${{ matrix.asset }} 5m Trades (Part ${{ matrix.part }})
+        run: >
+          python3 -u twap_3phase_backtest.py
+          --mode fetch
+          --asset ${{ matrix.asset }}
+          --start-date ${{ inputs.start_date || '2026-08-14' }}
+          --part ${{ matrix.part }}
+          --total-parts 4
+          --stride ${{ inputs.stride || '1' }} || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: twap-${{ matrix.asset }}-p${{ matrix.part }}
+          path: twap_${{ matrix.asset }}_p${{ matrix.part }}.csv
+          retention-days: 3
+
+  analyze:
+    needs: fetch
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q aiohttp pandas numpy scipy
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: twap-*
+          path: chunks
+          merge-multiple: true
+
+      - name: Run 3-Phase Asian TWAP Analysis & Monte Carlo
+        run: python3 -u twap_3phase_backtest.py --mode analyze --chunks-dir chunks --out twap_3phase_backtest_report.txt
+
+      - name: Upload Final Report & 4-Coin Raw CSV
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: twap-3phase-backtest-report
+          path: |
+            twap_3phase_backtest_report.txt
+            poly_twap_3phase_raw.csv
+          retention-days: 30
