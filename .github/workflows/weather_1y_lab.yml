@@ -1,0 +1,90 @@
+name: Polymarket Weather 1-Year Strategy Lab
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 'تعداد روز گذشته برای بک‌تست آب‌وهوا (پیشنهاد: 365)'
+        required: true
+        default: '365'
+        type: string
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q aiohttp pandas numpy
+
+      - name: Discover 1-Year Daily Temperature Events
+        run: python3 -u weather_1y_lab.py --mode discover --days ${{ inputs.days || '365' }} --catalog weather_catalog.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weather-catalog
+          path: weather_catalog.json
+          retention-days: 3
+
+  fetch:
+    needs: discover
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q aiohttp pandas numpy
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: weather-catalog
+
+      - name: Fetch Trades Chunk ${{ matrix.chunk }}
+        run: python3 -u weather_1y_lab.py --mode fetch --catalog weather_catalog.json --chunk ${{ matrix.chunk }} --total-chunks 6 || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: weather-chunk-${{ matrix.chunk }}
+          path: weather_chunk_${{ matrix.chunk }}.csv
+          retention-days: 3
+
+  analyze:
+    needs: fetch
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q aiohttp pandas numpy
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: weather-chunk-*
+          path: chunks
+          merge-multiple: true
+
+      - name: Run 1-Year Weather Backtest + Open-Meteo Edge Analysis
+        run: python3 -u weather_1y_lab.py --mode analyze --chunks-dir chunks --out weather_1y_master_report.txt
+
+      - name: Upload 1-Year Weather Report & Raw CSV
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: polymarket-weather-1y-report
+          path: |
+            weather_1y_master_report.txt
+            poly_weather_1y_raw.csv
+          retention-days: 14
