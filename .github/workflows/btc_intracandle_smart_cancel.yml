@@ -1,0 +1,66 @@
+name: BTC 6M Intra-Candle Smart Cancel & Monte Carlo Backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 'تعداد روز برای دانلود (180 روز = ۶ ماه کامل ≈ ۵۱,۸۰۰ کندل)'
+        required: true
+        default: '180'
+        type: string
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q aiohttp pandas numpy
+
+      - name: Fetch Intra-Candle 6M Chunk ${{ matrix.chunk }}
+        run: python3 -u btc_intracandle_smart_cancel.py --mode fetch --days ${{ inputs.days || '180' }} --chunk ${{ matrix.chunk }} --total-chunks 16 || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ic-chunk-${{ matrix.chunk }}
+          path: ic_chunk_${{ matrix.chunk }}.csv
+          retention-days: 3
+
+  analyze:
+    needs: fetch
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q aiohttp pandas numpy
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ic-chunk-*
+          path: chunks
+          merge-multiple: true
+
+      - name: Run 6M Intra-Candle Analysis & Monte Carlo
+        run: python3 -u btc_intracandle_smart_cancel.py --mode analyze --chunks-dir chunks --out btc_intracandle_smart_cancel_report.txt
+
+      - name: Upload Final Report & 6M Intra-Candle CSV
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: btc-6m-intracandle-smart-cancel-report
+          path: |
+            btc_intracandle_smart_cancel_report.txt
+            poly_6m_intracandle_raw.csv
+          retention-days: 30
