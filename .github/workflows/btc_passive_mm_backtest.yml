@@ -1,0 +1,66 @@
+name: BTC 5m Passive Two-Sided ($0.48/$0.45 to $0.01) Backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 'تعداد روز اخیر برای تست (پیشنهاد: 21 روز ≈ 6000 کندل)'
+        required: true
+        default: '21'
+        type: string
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q aiohttp pandas numpy
+
+      - name: Fetch BTC 5m Trades Chunk ${{ matrix.chunk }}
+        run: python3 -u btc_passive_mm_backtest.py --mode fetch --days ${{ inputs.days || '21' }} --chunk ${{ matrix.chunk }} --total-chunks 6 || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mm-chunk-${{ matrix.chunk }}
+          path: mm_chunk_${{ matrix.chunk }}.csv
+          retention-days: 3
+
+  analyze:
+    needs: fetch
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q aiohttp pandas numpy
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mm-chunk-*
+          path: chunks
+          merge-multiple: true
+
+      - name: Analyze Passive Two-Sided Levels ($0.49 down to $0.01)
+        run: python3 -u btc_passive_mm_backtest.py --mode analyze --chunks-dir chunks --out btc_passive_mm_report.txt
+
+      - name: Upload Report & Raw CSV
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: btc-passive-mm-report
+          path: |
+            btc_passive_mm_report.txt
+            poly_passive_mm_raw.csv
+          retention-days: 14
