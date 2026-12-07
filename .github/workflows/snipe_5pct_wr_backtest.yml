@@ -1,0 +1,43 @@
+name: Polymarket $0.01 4-Layer Live Shield (5%+ WR Backtest)
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q aiohttp pandas numpy
+
+      - name: Pull Saved 130k-Candle Artifact (3 Seconds)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p data
+          ART_URL=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=twap-3phase-backtest-report&per_page=10" --jq '.artifacts | map(select(.expired == false)) | .[0].archive_download_url')
+          if [ -z "$ART_URL" ] || [ "$ART_URL" = "null" ]; then
+            echo "ERROR: Artifact twap-3phase-backtest-report not found! Run the 3-Phase workflow first."
+            exit 1
+          fi
+          gh api "$ART_URL" > data/art.zip
+          unzip -o data/art.zip -d data
+          ls -lh data/poly_twap_3phase_raw.csv
+
+      - name: Run 4-Layer Live Shield 1s Backtest
+        run: python3 -u snipe_5pct_wr_backtest.py --raw-csv data/poly_twap_3phase_raw.csv --out snipe_5pct_wr_report.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: snipe-5pct-wr-report
+          path: snipe_5pct_wr_report.txt
+          retention-days: 14
