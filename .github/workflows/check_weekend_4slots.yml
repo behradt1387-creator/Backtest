@@ -1,0 +1,31 @@
+name: Check Weekend 4-Slots ($0.01 Wins & Queue Audit)
+
+on:
+  workflow_dispatch:
+    inputs:
+      dates:
+        description: 'تاریخ‌های میلادی به وقت ایران (پیش‌فرض: شنبه و یکشنبه اخیر)'
+        required: true
+        default: '2026-12-05,2026-12-06'
+        type: string
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q aiohttp pandas numpy
+
+      - name: Audit Weekend 4-Slots
+        run: python3 -u check_weekend_4slots.py --dates "${{ inputs.dates || '2026-12-05,2026-12-06' }}"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: weekend-4slots-report
+          path: weekend_4slots_report.txt
+          retention-days: 7
