@@ -1,0 +1,114 @@
+name: 10-Server Parallel 6M Live Shield Backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Total days (180 = 6 months)"
+        required: true
+        default: "180"
+      z_kill:
+        description: "Live Z_KILL (2.0, 2.5, 1.8, or 1.5)"
+        required: true
+        default: "2.0"
+      start_usd:
+        description: "Current balance USD"
+        required: true
+        default: "4.69"
+      target_usd:
+        description: "Target balance USD"
+        required: true
+        default: "35.0"
+      daily_loss:
+        description: "Max daily loss USD"
+        required: true
+        default: "1.5"
+      dead_ir_hours:
+        description: "Exact DEAD_IR_HOURS from shield_bot.py (comma-separated)"
+        required: true
+        default: "2,12,19,22"
+      skip_weekend:
+        description: "Skip Sat/Sun UTC (true/false)"
+        required: true
+        default: "true"
+
+jobs:
+  init:
+    runs-on: ubuntu-latest
+    outputs:
+      end_ts: ${{ steps.ts.outputs.end_ts }}
+    steps:
+      - id: ts
+        run: |
+          END_TS=$(( ( $(date -u +%s) - 900 ) / 300 * 300 ))
+          echo "end_ts=$END_TS" >> "$GITHUB_OUTPUT"
+
+  download-shard:
+    needs: init
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run Shard ${{ matrix.shard }}
+        run: |
+          python3 backtest_live_10shards.py \
+            --mode shard \
+            --shard-id ${{ matrix.shard }} \
+            --total-shards 10 \
+            --days ${{ github.event.inputs.days }} \
+            --end-ts ${{ needs.init.outputs.end_ts }} \
+            --t-cancel 238 \
+            --skip-weekend ${{ github.event.inputs.skip_weekend }} \
+            --skip-min-25 true \
+            --skip-dead-hours true \
+            --dead-ir-hours "${{ github.event.inputs.dead_ir_hours }}" \
+            --workers 6 \
+            --out-dir shard_out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shard-${{ matrix.shard }}
+          path: shard_out/shard_${{ matrix.shard }}.json
+          retention-days: 3
+
+  merge-and-report:
+    needs: [init, download-shard]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shard-*
+          path: shards_in
+          merge-multiple: true
+      - name: Merge 10 Shards & Run 10k Bootstrap Monte Carlo
+        run: |
+          python3 backtest_live_10shards.py \
+            --mode merge \
+            --shares 5 \
+            --z-kill ${{ github.event.inputs.z_kill }} \
+            --t-cancel 238 \
+            --daily-loss ${{ github.event.inputs.daily_loss }} \
+            --start-usd ${{ github.event.inputs.start_usd }} \
+            --target-usd ${{ github.event.inputs.target_usd }} \
+            --skip-weekend ${{ github.event.inputs.skip_weekend }} \
+            --skip-min-25 true \
+            --skip-dead-hours true \
+            --dead-ir-hours "${{ github.event.inputs.dead_ir_hours }}" \
+            --in-dir shards_in \
+            --out-dir final_out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: live-6m-backtest-report
+          path: |
+            final_out/live_6m_backtest_report.txt
+            final_out/live_6m_backtest_summary.json
