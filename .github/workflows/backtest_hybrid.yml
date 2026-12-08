@@ -1,0 +1,59 @@
+name: Polymarket Real Trades + Binance Backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      days_history:
+        description: "History days (recommended: 14 or 30)"
+        required: true
+        default: "14"
+      z_kill:
+        description: "Z_KILL threshold"
+        required: true
+        default: "2.0"
+      start_usd:
+        description: "Starting balance (USD)"
+        required: true
+        default: "4.69"
+      target_usd:
+        description: "Target balance (USD)"
+        required: true
+        default: "35.0"
+      daily_loss:
+        description: "Max daily loss (USD)"
+        required: true
+        default: "1.5"
+      dead_ir_hours:
+        description: "Comma-separated Iran dead hours (e.g. 12)"
+        required: true
+        default: "12"
+
+jobs:
+  hybrid-backtest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run Hybrid Backtest (Binance + Polymarket V2)
+        env:
+          DAYS_HISTORY: ${{ github.event.inputs.days_history }}
+          Z_KILL: ${{ github.event.inputs.z_kill }}
+          START_USD: ${{ github.event.inputs.start_usd }}
+          TARGET_USD: ${{ github.event.inputs.target_usd }}
+          MAX_DAILY_LOSS_USD: ${{ github.event.inputs.daily_loss }}
+          DEAD_IR_HOURS: ${{ github.event.inputs.dead_ir_hours }}
+        run: python3 backtest_hybrid_v2.py
+
+      - name: Upload Backtest Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: polymarket-hybrid-backtest
+          path: |
+            backtest_report.txt
+            backtest_summary.json
