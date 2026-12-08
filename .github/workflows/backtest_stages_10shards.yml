@@ -1,0 +1,91 @@
+name: 10-Server Multi-Stage Roadmap Backtest (4 Coins)
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "History days (120 or 180)"
+        required: true
+        default: "120"
+      assets:
+        description: "Assets to test"
+        required: true
+        default: "btc,eth,sol,xrp"
+      start_usd:
+        description: "Starting balance USD"
+        required: true
+        default: "4.69"
+      dead_ir_hours:
+        description: "Dead Iran hours for Stage 1 & 2"
+        required: true
+        default: "2,12,19,22"
+
+jobs:
+  init:
+    runs-on: ubuntu-latest
+    outputs:
+      end_ts: ${{ steps.ts.outputs.end_ts }}
+    steps:
+      - id: ts
+        run: |
+          END_TS=$(( ( $(date -u +%s) - 900 ) / 300 * 300 ))
+          echo "end_ts=$END_TS" >> "$GITHUB_OUTPUT"
+
+  download-shard:
+    needs: init
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run 4-Coin Shard ${{ matrix.shard }}
+        run: |
+          python3 backtest_stages_10shards.py \
+            --mode shard \
+            --shard-id ${{ matrix.shard }} \
+            --total-shards 10 \
+            --days ${{ github.event.inputs.days }} \
+            --end-ts ${{ needs.init.outputs.end_ts }} \
+            --assets "${{ github.event.inputs.assets }}" \
+            --t-cancel 238 \
+            --workers 8 \
+            --out-dir shard_out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stage-shard-${{ matrix.shard }}
+          path: shard_out/shard_${{ matrix.shard }}.json
+          retention-days: 3
+
+  merge-and-report:
+    needs: [init, download-shard]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: stage-shard-*
+          path: shards_in
+          merge-multiple: true
+      - name: Merge & Simulate All Scaling Stages
+        run: |
+          python3 backtest_stages_10shards.py \
+            --mode merge \
+            --start-usd ${{ github.event.inputs.start_usd }} \
+            --dead-ir-hours "${{ github.event.inputs.dead_ir_hours }}" \
+            --in-dir shards_in \
+            --out-dir final_out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stages-roadmap-backtest
+          path: |
+            final_out/stages_roadmap_backtest_report.txt
+            final_out/stages_roadmap_summary.json
