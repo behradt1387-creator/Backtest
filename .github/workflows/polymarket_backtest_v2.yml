@@ -1,0 +1,122 @@
+name: Polymarket 5m Phase 1.5 Baseline-Killer (5 Shares, Multi-Asset)
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Backtest lookback window in days (default: 180)"
+        required: true
+        default: "180"
+        type: string
+      assets:
+        description: "Comma-separated assets (default: btc,eth,sol,xrp)"
+        required: true
+        default: "btc,eth,sol,xrp"
+        type: string
+      shares_per_side:
+        description: "Shares per side at $0.01 (5 shares = $0.05/side)"
+        required: true
+        default: "5"
+        type: string
+      queue_stress_shares:
+        description: "Heavy queue stress threshold in shares"
+        required: true
+        default: "1000"
+        type: string
+      concurrency:
+        description: "Concurrent HTTP requests per shard"
+        required: true
+        default: "10"
+        type: string
+      twap_date:
+        description: "Chainlink 60s TWAP regime start date (UTC)"
+        required: true
+        default: "2026-08-14"
+        type: string
+      end_date:
+        description: "Optional fixed UTC end date YYYY-MM-DD (blank = yesterday UTC)"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      end_date: ${{ steps.anchor.outputs.end_date }}
+    steps:
+      - id: anchor
+        run: |
+          if [ -n "${{ github.event.inputs.end_date }}" ]; then
+            END_DATE="${{ github.event.inputs.end_date }}"
+          else
+            END_DATE=$(date -u -d "yesterday" +%Y-%m-%d)
+          fi
+          echo "end_date=${END_DATE}" >> "$GITHUB_OUTPUT"
+
+  backtest_shards:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --upgrade pip && pip install aiohttp
+      - name: Run shard ${{ matrix.shard }}/18
+        run: |
+          python polymarket_5m_backtest_v2.py \
+            --mode shard \
+            --shard-index ${{ matrix.shard }} \
+            --total-shards 18 \
+            --days ${{ github.event.inputs.days }} \
+            --end-date ${{ needs.prepare.outputs.end_date }} \
+            --twap-date ${{ github.event.inputs.twap_date }} \
+            --assets "${{ github.event.inputs.assets }}" \
+            --shares ${{ github.event.inputs.shares_per_side }} \
+            --queue-stress ${{ github.event.inputs.queue_stress_shares }} \
+            --concurrency ${{ github.event.inputs.concurrency }} \
+            --out "shard_${{ matrix.shard }}.json.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shard-v2-${{ matrix.shard }}
+          path: shard_${{ matrix.shard }}.json.gz
+          retention-days: 3
+
+  merge_and_report:
+    needs: [prepare, backtest_shards]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --upgrade pip && pip install aiohttp
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shard-v2-*
+          path: ./shards
+          merge-multiple: true
+      - name: Merge 18 shards & generate Baseline-Killer report
+        run: |
+          python polymarket_5m_backtest_v2.py \
+            --mode merge \
+            --input-dir ./shards \
+            --twap-date ${{ github.event.inputs.twap_date }} \
+            --shares ${{ github.event.inputs.shares_per_side }} \
+            --out-txt polymarket_v2_report.txt \
+            --out-json polymarket_v2_report.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: polymarket-v2-baseline-killer-report
+          path: |
+            polymarket_v2_report.txt
+            polymarket_v2_report.json
+          retention-days: 30
