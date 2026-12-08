@@ -1,0 +1,142 @@
+name: Polymarket 5m Unified 6-Month Backtest (TWAP-Aware)
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Backtest lookback window in days (default: 180)"
+        required: true
+        default: "180"
+        type: string
+      assets:
+        description: "Comma-separated assets (e.g. btc OR btc,eth,sol,xrp)"
+        required: true
+        default: "btc"
+        type: string
+      stake_usd:
+        description: "Base stake per side in USD"
+        required: true
+        default: "10"
+        type: string
+      queue_stress_shares:
+        description: "Heavy queue stress threshold (shares traded at $0.01/$0.99)"
+        required: true
+        default: "2000"
+        type: string
+      concurrency:
+        description: "Max concurrent HTTP requests per shard (recommended: 6-10)"
+        required: true
+        default: "8"
+        type: string
+      twap_date:
+        description: "UTC date YYYY-MM-DD when Chainlink 60s TWAP settlement started"
+        required: true
+        default: "2026-08-14"
+        type: string
+      end_date:
+        description: "Optional fixed UTC end date YYYY-MM-DD (blank = yesterday UTC)"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      end_date: ${{ steps.anchor.outputs.end_date }}
+    steps:
+      - name: Lock canonical UTC end date across all shards
+        id: anchor
+        run: |
+          if [ -n "${{ github.event.inputs.end_date }}" ]; then
+            END_DATE="${{ github.event.inputs.end_date }}"
+          else
+            END_DATE=$(date -u -d "yesterday" +%Y-%m-%d)
+          fi
+          echo "end_date=${END_DATE}" >> "$GITHUB_OUTPUT"
+          echo "Anchored window ending (UTC): ${END_DATE} | TWAP regime date: ${{ github.event.inputs.twap_date }}"
+
+  backtest_shards:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install minimal dependencies
+        run: python -m pip install --upgrade pip && pip install aiohttp
+
+      - name: Run backtest shard ${{ matrix.shard }}/10
+        run: |
+          python polymarket_5m_backtest.py \
+            --mode shard \
+            --shard-index ${{ matrix.shard }} \
+            --total-shards 10 \
+            --days ${{ github.event.inputs.days }} \
+            --end-date ${{ needs.prepare.outputs.end_date }} \
+            --twap-date ${{ github.event.inputs.twap_date }} \
+            --assets "${{ github.event.inputs.assets }}" \
+            --stake ${{ github.event.inputs.stake_usd }} \
+            --queue-stress ${{ github.event.inputs.queue_stress_shares }} \
+            --concurrency ${{ github.event.inputs.concurrency }} \
+            --out "shard_${{ matrix.shard }}.json.gz"
+
+      - name: Upload shard artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-${{ matrix.shard }}
+          path: shard_${{ matrix.shard }}.json.gz
+          retention-days: 3
+
+  merge_and_report:
+    needs: [prepare, backtest_shards]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install minimal dependencies
+        run: python -m pip install --upgrade pip && pip install aiohttp
+
+      - name: Download all shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: shard-*
+          path: ./shards
+          merge-multiple: true
+
+      - name: Merge shards & build unified 6-month report
+        run: |
+          python polymarket_5m_backtest.py \
+            --mode merge \
+            --input-dir ./shards \
+            --twap-date ${{ github.event.inputs.twap_date }} \
+            --stake ${{ github.event.inputs.stake_usd }} \
+            --out-txt polymarket_6m_report.txt \
+            --out-json polymarket_6m_report.json
+
+      - name: Upload unified report artifact (.txt + .json)
+        uses: actions/upload-artifact@v4
+        with:
+          name: polymarket-6m-unified-report
+          path: |
+            polymarket_6m_report.txt
+            polymarket_6m_report.json
+          retention-days: 30
