@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       artifact_pattern:
-        description: "Artifact name glob pattern (shard-* matches shard-v2-0..17 and shard-0..17)"
+        description: "Artifact name glob pattern (shard-* matches shard-v2-0..17)"
         required: true
         default: "shard-*"
         type: string
@@ -25,13 +25,16 @@ permissions:
 jobs:
   fast_report:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
+      - name: Install NumPy
+        run: pip install numpy
 
       - name: Pull all 18 shard artifacts from previous run
         uses: actions/download-artifact@v4
