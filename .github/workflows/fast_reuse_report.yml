@@ -1,0 +1,62 @@
+name: Fast Offline 5-Share Report (Reuse 18 Shards)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Run ID of the completed 18-shard workflow (number in URL)"
+        required: true
+        type: string
+      artifact_pattern:
+        description: "Artifact name glob pattern (shard-* matches shard-v2-0..17 and shard-0..17)"
+        required: true
+        default: "shard-*"
+        type: string
+      shares_per_side:
+        description: "Shares per side at $0.01 (default: 5 = $0.05/side)"
+        required: true
+        default: "5"
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  fast_report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Pull all 18 shard artifacts from previous run
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ github.event.inputs.source_run_id }}
+          pattern: ${{ github.event.inputs.artifact_pattern }}
+          path: ./reused_shards
+          merge-multiple: true
+
+      - name: Verify downloaded shard count
+        run: ls -lh ./reused_shards && ls -1 ./reused_shards | wc -l
+
+      - name: Generate 5-share & Meta-Strategy report offline
+        run: |
+          python fast_reuse_report.py \
+            --input-dir ./reused_shards \
+            --shares ${{ github.event.inputs.shares_per_side }} \
+            --out-txt fast_5share_report.txt \
+            --out-json fast_5share_report.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fast-5share-18shard-report
+          path: |
+            fast_5share_report.txt
+            fast_5share_report.json
+          retention-days: 30
