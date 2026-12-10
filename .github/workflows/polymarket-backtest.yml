@@ -1,0 +1,123 @@
+name: Polymarket 180-day unified backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      end_utc:
+        description: "Exclusive UTC end date (YYYY-MM-DD); blank = current UTC date"
+        type: string
+        required: false
+        default: ""
+      assets:
+        description: "btc, optionally comma-separated eth, sol, xrp"
+        type: string
+        default: btc
+      shards:
+        description: "Number of date shards; up to 10 run concurrently"
+        type: string
+        default: "10"
+      shares:
+        description: "Fixed shares per side at $0.01"
+        type: string
+        default: "100"
+      queue_shares:
+        description: "Stress-only shares ahead in the modeled queue"
+        type: string
+        default: "500"
+      maker_fee_bps:
+        description: "Modeled maker fee in bps of paid premium"
+        type: string
+        default: "0"
+      trade_page_limit:
+        description: "Requested v2 page size; use a limit accepted by the endpoint"
+        type: string
+        default: "100"
+      mc_paths:
+        description: "Monte Carlo paths per strategy, queue model, and starting balance"
+        type: string
+        default: "1000"
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --disable-pip-version-check requests==2.32.5
+      - run: python backtest.py selftest
+      - id: plan
+        env:
+          END_UTC: ${{ inputs.end_utc }}
+          ASSETS: ${{ inputs.assets }}
+          SHARDS: ${{ inputs.shards }}
+          SHARES: ${{ inputs.shares }}
+          QUEUE_SHARES: ${{ inputs.queue_shares }}
+          MAKER_FEE_BPS: ${{ inputs.maker_fee_bps }}
+          TRADE_PAGE_LIMIT: ${{ inputs.trade_page_limit }}
+          MC_PATHS: ${{ inputs.mc_paths }}
+        run: python backtest.py plan
+
+  acquire:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: true
+      max-parallel: 10
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --disable-pip-version-check requests==2.32.5
+      - name: Acquire shard
+        env:
+          PLAN: ${{ needs.plan.outputs.plan }}
+          SHARD_INDEX: ${{ matrix.index }}
+        run: python backtest.py shard --index "$SHARD_INDEX" --out shard-data
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pm-shard-${{ matrix.index }}
+          path: shard-data/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  evaluate_and_report:
+    needs: [plan, acquire]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --disable-pip-version-check requests==2.32.5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pm-shard-*
+          path: incoming
+          merge-multiple: false
+      - name: Evaluate all strategies and combine reports
+        env:
+          PLAN: ${{ needs.plan.outputs.plan }}
+        run: python backtest.py merge --root incoming --out report
+      - uses: actions/upload-artifact@v4
+        with:
+          name: polymarket-report
+          path: report/
+          if-no-files-found: error
+          retention-days: 30
